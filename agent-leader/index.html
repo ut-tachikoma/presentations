@@ -739,10 +739,12 @@ tr.ghost td{color:rgba(79,95,122,.6);font-style:normal}
     for(var i=0;i<els.length;i++){ els[i].style.setProperty('--i', i); }
   });
 
+  var onChange=null; // ?ws= 制御が有効なときだけ設定される（下記）
   function render(){
     progress.style.width=((cur+1)/n*100)+'%';
     counter.textContent=(cur+1)+' / '+n;
     try{ history.replaceState(null,'','#'+(cur+1)); }catch(e){}
+    if(onChange) onChange();
   }
   function go(i){
     if(i<0||i>=n||i===cur) return;
@@ -828,6 +830,68 @@ tr.ghost td{color:rgba(79,95,122,.6);font-style:normal}
       if(dy<0) next(); else prev();
     }
   },{passive:true});
+
+  // 任意の WebSocket 制御。URL に ?ws=<relay url>[&key=<room key>] があるときだけ動く。
+  // ないときは何もしない（DOM も通信も増えない）。詳細は tools/README.md。
+  (function(){
+    var params=new URLSearchParams(location.search);
+    var wsUrl=params.get('ws');
+    if(!wsUrl || !/^wss?:\/\//.test(wsUrl)) return;
+    var key=params.get('key');
+    if(key){ wsUrl+=(wsUrl.indexOf('?')>=0?'&':'?')+'key='+encodeURIComponent(key); }
+
+    var dot=document.createElement('div');
+    dot.id='ws-indicator';
+    dot.setAttribute('aria-hidden','true');
+    dot.style.cssText='position:fixed;right:10px;top:12px;width:8px;height:8px;border-radius:50%;'+
+      'background:#9ca3af;opacity:.85;z-index:6;pointer-events:none;transition:background .3s';
+    document.body.appendChild(dot);
+    function setDot(state){
+      dot.dataset.state=state;
+      dot.style.background=(state==='connected')?'#22c55e':'#9ca3af';
+    }
+    setDot('connecting');
+
+    var sock=null, delay=1000, timer=null;
+    function slideTitle(){
+      var s=slides[cur];
+      var t=s.getAttribute('aria-label');
+      if(!t){ var h=s.querySelector('h1,h2'); t=h?h.textContent.replace(/\s+/g,' ').trim():''; }
+      return t;
+    }
+    function sendState(){
+      if(!sock || sock.readyState!==1) return;
+      try{ sock.send(JSON.stringify({type:'state',slide:cur+1,total:n,title:slideTitle()})); }catch(e){}
+    }
+    function handle(data){
+      var m; try{ m=JSON.parse(data); }catch(e){ return; }
+      if(!m || typeof m!=='object' || Array.isArray(m)) return;
+      var before=cur;
+      switch(m.cmd){
+        case 'next': next(); break;
+        case 'prev': prev(); break;
+        case 'goto': var k=parseInt(m.n,10); if(k>=1 && k<=n) go(k-1); break;
+        case 'state': break;
+        default: return;
+      }
+      // スライドが変わったときは render() 経由で既に送っている
+      if(cur===before) sendState();
+    }
+    function schedule(){
+      clearTimeout(timer);
+      timer=setTimeout(connect, delay);
+      delay=Math.min(delay*2, 10000);
+    }
+    function connect(){
+      try{ sock=new WebSocket(wsUrl); }catch(e){ sock=null; schedule(); return; }
+      sock.onopen=function(){ delay=1000; setDot('connected'); sendState(); };
+      sock.onmessage=function(ev){ handle(ev.data); };
+      sock.onerror=function(){};
+      sock.onclose=function(){ sock=null; setDot('connecting'); schedule(); };
+    }
+    onChange=sendState;
+    connect();
+  })();
 })();
 </script>
 </body>
